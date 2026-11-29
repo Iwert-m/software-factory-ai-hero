@@ -44,7 +44,10 @@ change to how the module stores its data leaves its tests alone.
 
 ## Keep files under 5000 tokens
 
-Keep every file under 5000 tokens.
+The pre-commit hook enforces this as a ratchet: a file may not cross 5000
+tokens, and a file already over it may not grow. A touched file that was
+already over the limit and did not grow is not a finding. Splitting it is a
+separate change.
 
 ## Wrap related writes in a transaction
 

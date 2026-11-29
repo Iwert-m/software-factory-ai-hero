@@ -35,7 +35,14 @@ const git = (...args: string[]): string =>
 // The diff after the agent's commits: the comments land on that.
 const hunks = diffLines(git("diff", `origin/${BASE_REF}...HEAD`));
 const { comments: found }: z.infer<typeof reviewSchema> = result.output;
-const comments = found.filter(({ path: file, line }) => {
+// Inline comments are for what the PR wrote. A pre-existing finding is already
+// in the verdict's collapsed list; posting it on a line too would put old code
+// in front of the human as if this PR had written it.
+const comments = found.filter(({ path: file, line, origin }) => {
+  if (origin === "pre-existing") {
+    console.error(`Not posting ${file}:${line} inline: pre-existing.`);
+    return false;
+  }
   if (hunks.get(file)?.has(line)) return true;
   console.error(`Dropping the comment on ${file}:${line}: not in the diff.`);
   return false;
@@ -46,5 +53,10 @@ writeJson("review-comments.json", {
   commit_id: git("rev-parse", "HEAD").trim(),
   event: "COMMENT",
   body: "The findings this review left for you, on their lines. The verdict is in its own comment.",
-  comments: comments.map((comment) => ({ ...comment, side: "RIGHT" })),
+  comments: comments.map(({ path: file, line, body }) => ({
+    path: file,
+    line,
+    body,
+    side: "RIGHT",
+  })),
 });

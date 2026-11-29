@@ -11,6 +11,11 @@ export const reviewSchema = z
             .string()
             .min(1)
             .describe("The file, relative to the repository root."),
+          origin: z
+            .enum(["introduced", "pre-existing"])
+            .describe(
+              "introduced: this PR wrote the code. pre-existing: the code was already on the base and this PR only moved or touched it. Pre-existing findings are listed in the verdict, not posted inline."
+            ),
           line: z
             .number()
             .int()

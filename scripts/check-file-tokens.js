@@ -1,7 +1,14 @@
-// Fails when a file is too big for an agent to read and edit in one go.
-// Tokens are estimated as bytes / 4, which is close enough for code.
+// Fails when a commit makes a file too big for an agent to read and edit in
+// one go. Tokens are estimated as bytes / 4, which is close enough for code.
 // Usage: node scripts/check-file-tokens.js <file>...
+//
+// A ratchet, not a gate: a file fails only when it is over the limit AND
+// bigger than it is at HEAD. Files that were already over the limit before
+// this change may be touched, as long as they do not grow. Otherwise a one-line
+// fix to an oversized file forces a full split into the same change, and the
+// ticket turns into a refactor nobody asked for.
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const MAX_TOKENS = 5000;
@@ -16,6 +23,20 @@ const IGNORED = [
 ];
 
 const isBinary = (contents) => contents.subarray(0, 8000).includes(0);
+const toTokens = (bytes) => Math.ceil(bytes / BYTES_PER_TOKEN);
+
+// The file's size at HEAD in tokens, or null when HEAD has no such file.
+const tokensAtHead = (file) => {
+  try {
+    const bytes = execFileSync("git", ["cat-file", "-s", `HEAD:${file}`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return toTokens(Number(bytes.trim()));
+  } catch {
+    return null;
+  }
+};
 
 const oversized = process.argv
   .slice(2)
@@ -23,15 +44,19 @@ const oversized = process.argv
   .filter((file) => !IGNORED.some((pattern) => pattern.test(file)))
   .map((file) => ({ file, contents: readFileSync(file) }))
   .filter(({ contents }) => !isBinary(contents))
-  .map(({ file, contents }) => ({
-    file,
-    tokens: Math.ceil(contents.length / BYTES_PER_TOKEN),
-  }))
-  .filter(({ tokens }) => tokens > MAX_TOKENS);
+  .map(({ file, contents }) => ({ file, tokens: toTokens(contents.length) }))
+  .filter(({ tokens }) => tokens > MAX_TOKENS)
+  .map((entry) => ({ ...entry, before: tokensAtHead(entry.file) }))
+  .filter(({ tokens, before }) => before === null || tokens > before);
 
-if (oversized.length > 0) {
-  console.error(`These files are over ${MAX_TOKENS} tokens (bytes / 4):\n`);
-  for (const { file, tokens } of oversized) {
+const crossed = oversized.filter(
+  ({ before }) => before === null || before <= MAX_TOKENS
+);
+const grew = oversized.filter(({ before }) => before > MAX_TOKENS);
+
+if (crossed.length > 0) {
+  console.error(`These files are now over ${MAX_TOKENS} tokens (bytes / 4):\n`);
+  for (const { file, tokens } of crossed) {
     console.error(`  ${file}: ~${tokens} tokens`);
   }
   console.error(`
@@ -52,7 +77,25 @@ How to split:
   into a fixtures file in the same tests/ folder.
 - Scripts and seed data: move large data literals into their own files and
   import them.
+`);
+}
 
-When you are done, run \`npm run check\` and commit again.`);
+if (grew.length > 0) {
+  console.error(
+    `These files were already over ${MAX_TOKENS} tokens, and this change makes them bigger:\n`
+  );
+  for (const { file, tokens, before } of grew) {
+    console.error(`  ${file}: ~${before} → ~${tokens} tokens`);
+  }
+  console.error(`
+Leave the rest of the file where it is: splitting it is a refactor of its own,
+not part of this change. Keep each file at or below its size at HEAD by putting
+the code you are adding in a new file (a component in app/components/, or a
+function in a module under app/modules/) and importing it.
+`);
+}
+
+if (oversized.length > 0) {
+  console.error("When you are done, run `npm run check` and commit again.");
   process.exit(1);
 }
